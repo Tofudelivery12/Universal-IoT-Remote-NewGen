@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Universal IoT Remote</title>
+<script src="https://code.jquery.com/jquery-3.6.4.min.js"></script>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<style>
+/* --- Styles เหมือนเดิม --- */
+body { font-family: "Prompt", sans-serif; background: radial-gradient(circle at top, #e9ecef, #dee2e6); margin:0; padding:0; color:#333; display:flex; flex-direction:column; align-items:center; min-height:100vh; position:relative; }
+h2 { text-align:center; margin:10px; color:#343a40; }
+#mqtt-status { padding:6px 12px; border-radius:12px; font-weight:bold; position:fixed; top:10px; left:10px; z-index:1000; font-size:12px; }
+.connected { background:#2b9348; color:white; }
+.disconnected { background:#adb5bd; color:white; }
+#mode-selector { display:flex; gap:8px; position:fixed; top:10px; right:10px; z-index:1000; }
+.mode-btn { background:#6c757d; color:white; border:none; padding:6px 10px; border-radius:6px; font-size:12px; cursor:pointer; font-weight:bold; transition:0.3s; }
+.mode-btn.active { background:#212529; }
+.remote-container { flex:1; display:flex; flex-direction:column; align-items:center; margin-top:50px; width:100%; max-width:250px; position:relative; }
+.remote-panel { display:none; background:linear-gradient(145deg, #2b2b2b, #1a1a1a); border-radius:25px; padding:15px; width:100%; max-width:250px; box-shadow: inset 2px 2px 15px #000, 0 4px 10px rgba(0,0,0,0.3); justify-items:center; color:white; position:relative; margin-bottom:20px; }
+.remote-panel.active { display:grid; }
+.remote-btn { background:linear-gradient(145deg, #555555, #222); color:white; font-weight:bold; font-size:12px; border:none; border-radius:50%; width:45px; height:45px; box-shadow: inset 1px 1px 5px #000, 0 3px 5px rgba(0,0,0,0.3); cursor:pointer; transition: transform 0.1s, background 0.3s; position:relative; }
+.remote-btn:active { transform:scale(0.92); background:linear-gradient(145deg, #111, #000); }
+.remote-btn.learned::after { content:""; width:10px; height:10px; background:#0f0; border-radius:50%; position:absolute; top:2px; right:2px; }
+.remote-btn.highlight-select { border:2px dashed yellow; }
+.remote-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; justify-items:center; margin-top:10px; }
+.remote-header { text-align:center; font-size:14px; margin-top:5px; color:#ccc; position:relative; display:flex; justify-content:space-between; align-items:center; }
+.dpad { display:grid; grid-template-columns:45px 45px 45px; grid-template-rows:45px 45px 45px; gap:4px; justify-content:center; align-items:center; margin:10px auto; }
+.dpad .up { grid-column:2; grid-row:1; }
+.dpad .left { grid-column:1; grid-row:2; }
+.dpad .ok { grid-column:2; grid-row:2; }
+.dpad .right { grid-column:3; grid-row:2; }
+.dpad .down { grid-column:2; grid-row:3; }
+.num-grid { display:grid; grid-template-columns:repeat(3,45px); gap:6px; justify-content:center; margin-top:12px; }
+.display-box { background:#000; color:#0f0; border-radius:10px; padding:15px 0; text-align:center; font-size:20px; font-weight:bold; width:200px; margin:8px auto; box-shadow: inset 0 0 8px #0f0; }
+.log-box { position:fixed; bottom:10px; left:10px; width:200px; height:100px; overflow-y:auto; background:#fff; border-radius:10px; padding:8px; font-size:12px; box-shadow:0 2px 5px rgba(0,0,0,0.2); z-index:1000; }
+#settings-container { position:fixed; top:50px; right:10px; z-index:1000; text-align:right; }
+#gear-btn { width:40px; height:40px; border-radius:50%; background:#555555; border:none; color:#fff; cursor:pointer; font-size:20px; }
+#settings-menu { display:none; background:#fff; border-radius:10px; padding:8px; margin-top:5px; box-shadow:0 2px 5px rgba(0,0,0,0.2); }
+.settings-btn { display:block; width:100%; margin:4px 0; padding:6px; border:none; border-radius:6px; cursor:pointer; font-weight:bold; }
+.settings-btn#setup-btn, .settings-btn#save-btn, .settings-btn#reset-btn { background:#555555; color:#fff; }
+#toggle-log-btn { display:block; margin-top:5px; background:#6c757d; color:white; border:none; border-radius:6px; padding:5px; cursor:pointer; font-size:12px; font-weight:bold; }
+.status-indicator { width:14px; height:14px; border-radius:50%; display:inline-block; margin-left:8px; vertical-align:middle; border:1px solid #333; transition:background 0.3s; }
+.status-on { background-color:#2b9348; }
+.status-off { background-color:#d90429; }
+
+/* Relay area placed under existing panels but doesn't shift original controls */
+.relay-area { width:100%; max-width:250px; margin-top:6px; display:flex; flex-direction:column; align-items:center; }
+.relay-grid { display:grid; grid-template-columns:repeat(2, 1fr); gap:10px; justify-items:center; margin-top:10px; }
+.relay-label { font-size:12px; color:#ccc; margin-top:6px; text-align:center; }
+.relay-controls { display:flex; gap:8px; margin-top:8px; }
+.relay-mini-btn { padding:6px 8px; border-radius:6px; border:none; cursor:pointer; font-weight:bold; }
+</style>
+</head>
+<body>
+
+<div id="top-bar">
+  <div id="mqtt-status" class="disconnected">🔴 กำลังเชื่อมต่อ </div>
+  <div id="mode-selector">
+    <button class="mode-btn active" data-target="tv">TV</button>
+    <button class="mode-btn" data-target="fan">พัดลม</button>
+    <button class="mode-btn" data-target="air">แอร์</button>
+    <button class="mode-btn" data-target="relay">Relay</button>
+  </div>
+</div>
+
+<div id="settings-container">
+  <button id="gear-btn">⚙️</button>
+  <div id="settings-menu">
+    <button class="settings-btn" id="setup-btn">Setup Mode</button>
+    <button class="settings-btn" id="save-btn">Save</button>
+    <button class="settings-btn" id="reset-btn">Reset</button>
+    <button id="toggle-log-btn">ซ่อน/แสดง Log</button>
+    <button class="settings-btn" id="toggle-lang-btn">TH</button>
+  </div>
+</div>
+
+<div class="remote-container">
+  <!-- --- Remote Panels เหมือนเดิม --- -->
+  <div class="remote-panel active" id="tv">
+    <div class="remote-header">TV Remote</div>
+    <button class="remote-btn" data-cmd="TV_POWER">P</button>
+    <div class="dpad">
+      <button class="remote-btn up" data-cmd="UP">▲</button>
+      <button class="remote-btn left" data-cmd="LEFT">◀</button>
+      <button class="remote-btn ok" data-cmd="OK">OK</button>
+      <button class="remote-btn right" data-cmd="RIGHT">▶</button>
+      <button class="remote-btn down" data-cmd="DOWN">▼</button>
+    </div>
+    <div class="remote-grid">
+      <button class="remote-btn" data-cmd="TV_VOL_UP">Vol+</button>
+      <button class="remote-btn" data-cmd="TV_VOL_DOWN">Vol-</button>
+      <button class="remote-btn" data-cmd="TV_MUTE">Mute</button>
+      <button class="remote-btn" data-cmd="TV_CH_UP">CH+</button>
+      <button class="remote-btn" data-cmd="TV_CH_DOWN">CH-</button>
+      <button class="remote-btn" data-cmd="TV_INPUT">Input</button>
+    </div>
+    <div class="num-grid">
+      <button class="remote-btn" data-cmd="NUM_1">1</button>
+      <button class="remote-btn" data-cmd="NUM_2">2</button>
+      <button class="remote-btn" data-cmd="NUM_3">3</button>
+      <button class="remote-btn" data-cmd="NUM_4">4</button>
+      <button class="remote-btn" data-cmd="NUM_5">5</button>
+      <button class="remote-btn" data-cmd="NUM_6">6</button>
+      <button class="remote-btn" data-cmd="NUM_7">7</button>
+      <button class="remote-btn" data-cmd="NUM_8">8</button>
+      <button class="remote-btn" data-cmd="NUM_9">9</button>
+      <button class="remote-btn" data-cmd="NUM_0" style="grid-column:2;">0</button>
+    </div>
+  </div>
+
+  <div class="remote-panel" id="fan">
+    <div class="remote-header">
+      <span>Fan Remote</span>
+      <span class="status-indicator" id="fan-status"></span>
+    </div>
+    <div class="display-box" id="fan-temp">25°C</div>
+    <div class="remote-grid">
+      <button class="remote-btn" data-cmd="FAN_POWER">Power</button>
+      <button class="remote-btn" data-cmd="FAN_SPEED">Speed</button>
+      <button class="remote-btn" data-cmd="FAN_TIMER">Timer</button>
+      <button class="remote-btn" data-cmd="FAN_SWING">Swing</button>
+      <button class="remote-btn" data-cmd="TEMP_UP">Temp+</button>
+      <button class="remote-btn" data-cmd="TEMP_DOWN">Temp-</button>
+    </div>
+  </div>
+
+  <div class="remote-panel" id="air">
+    <div class="remote-header">
+      <span>Air Conditioner Remote</span>
+      <span class="status-indicator" id="air-status"></span>
+    </div>
+    <div class="display-box" id="air-temp">24°C</div>
+    <div class="remote-grid" style="grid-template-columns: 1fr; margin-bottom: 10px;">
+      <button class="remote-btn" style="width:55px; height:55px;" data-cmd="AIR_POWER">Power</button>
+    </div>
+    <div class="remote-grid" style="grid-template-columns: repeat(3, 55px); gap: 6px; margin-bottom: 10px;">
+      <button class="remote-btn" data-cmd="AIR_TEMP_UP">Temp+</button>
+      <button class="remote-btn" data-cmd="AIR_MODE">Mode</button>
+      <button class="remote-btn" data-cmd="AIR_TEMP_DOWN">Temp-</button>
+    </div>
+    <div class="remote-grid" style="grid-template-columns: repeat(3, 55px); gap: 6px;">
+      <button class="remote-btn" data-cmd="AIR_FAN">Fan</button>
+      <button class="remote-btn" data-cmd="AIR_SWING">Swing</button>
+      <button class="remote-btn" data-cmd="AIR_TIMER">Timer</button>
+    </div>
+  </div>
+
+  <!-- Relay panel (อยู่ตำแหน่งปัจจุบัน ไม่ขยับของเดิม) -->
+  <div class="remote-panel" id="relay">
+    <div class="remote-header">
+      <span>Relay Control</span>
+      <span class="status-indicator" id="relay-status"></span>
+    </div>
+
+    <div class="relay-area">
+      <div class="relay-grid" id="relayGrid">
+        <!-- buttons จะถูกสร้างด้วย JS เพื่อไม่ขยับ layout อื่น -->
+      </div>
+
+      <div class="relay-controls">
+        <button id="relay-all-on" class="relay-mini-btn" style="background:#2b9348;color:#fff;border-radius:6px;">All ON</button>
+        <button id="relay-all-off" class="relay-mini-btn" style="background:#d90429;color:#fff;border-radius:6px;">All OFF</button>
+        <button id="relay-learn" class="relay-mini-btn" style="background:#6c757d;color:#fff;border-radius:6px;">Learn</button>
+      </div>
+    </div>
+
+  </div>
+
+</div>
+
+<div class="log-box" id="logBox">Log messages will appear here...</div>
+
+<script>
+// --- MQTT และตัวแปรเหมือนเดิม + Relay 4 ช่อง (payload แบบข้อความ RELAY1_ON) ---
+const client = mqtt.connect("wss://mqttgo.io:8084/mqtt");
+const topicSend = "remote/send";
+const topicLearn = "remote/learn";
+const topicLearned = "remote/learned";
+const topicFanStatus = "remote/fan/status";
+const topicAirStatus = "remote/air/status";
+const topicRelayControl = "remote/relay/control"; // payload: "RELAY1_ON" or "RELAY1_OFF"
+const topicRelayStatus = "remote/relay/status";
+
+const statusEl = document.getElementById("mqtt-status");
+const logBox = document.getElementById("logBox");
+
+let setupMode = false;
+let pendingCode = null;
+let learnedButtons = JSON.parse(localStorage.getItem("learnedButtons") || "{}");
+let airTemp = localStorage.getItem("airTemp") ? parseInt(localStorage.getItem("airTemp")) : 24;
+let fanStatus = localStorage.getItem("fanStatus") || "OFF";
+let airStatus = localStorage.getItem("airStatus") || "OFF";
+
+// Relay config
+const RELAY_COUNT = 4;
+let relayStates = JSON.parse(localStorage.getItem("relayStates") || JSON.stringify((function(){
+  const obj = {};
+  for(let i=1;i<=RELAY_COUNT;i++) obj["RELAY_"+i] = "OFF";
+  return obj;
+})()));
+
+// --- Remote labels ---
+const remoteLabels = {
+  th: {
+    TV_POWER: "เปิด/ปิด", TV_VOL_UP: "เพิ่มเสียง", TV_VOL_DOWN:"ลดเสียง", TV_MUTE:"ปิดเสียง",
+    TV_CH_UP:"ช่องถัดไป", TV_CH_DOWN:"ช่องก่อนหน้า", TV_INPUT:"แหล่งสัญญาณ",
+    NUM_0:"0", NUM_1:"1", NUM_2:"2", NUM_3:"3", NUM_4:"4", NUM_5:"5", NUM_6:"6", NUM_7:"7", NUM_8:"8", NUM_9:"9",
+    FAN_POWER:"พัดลม", FAN_SPEED:"ความเร็ว", FAN_TIMER:"ตั้งเวลา", FAN_SWING:"สวิง", TEMP_UP:"เพิ่มอุณหภูมิ", TEMP_DOWN:"ลดอุณหภูมิ",
+    AIR_POWER:"แอร์", AIR_TEMP_UP:"เพิ่มอุณหภูมิ", AIR_TEMP_DOWN:"ลดอุณหภูมิ", AIR_MODE:"โหมด", AIR_FAN:"พัดลม", AIR_SWING:"สวิง", AIR_TIMER:"ตั้งเวลา",
+    UP:"▲", DOWN:"▼", LEFT:"◀", RIGHT:"▶", OK:"OK"
+  },
+  en: {
+    TV_POWER: "Power", TV_VOL_UP: "Vol+", TV_VOL_DOWN:"Vol-", TV_MUTE:"Mute",
+    TV_CH_UP:"CH+", TV_CH_DOWN:"CH-", TV_INPUT:"Input",
+    NUM_0:"0", NUM_1:"1", NUM_2:"2", NUM_3:"3", NUM_4:"4", NUM_5:"5", NUM_6:"6", NUM_7:"7", NUM_8:"8", NUM_9:"9",
+    FAN_POWER:"Power", FAN_SPEED:"Speed", FAN_TIMER:"Timer", FAN_SWING:"Swing", TEMP_UP:"Temp+", TEMP_DOWN:"Temp-",
+    AIR_POWER:"Power", AIR_TEMP_UP:"Temp+", AIR_TEMP_DOWN:"Temp-", AIR_MODE:"Mode", AIR_FAN:"Fan", AIR_SWING:"Swing", AIR_TIMER:"Timer",
+    UP:"▲", DOWN:"▼", LEFT:"◀", RIGHT:"▶", OK:"OK"
+  }
+};
+
+let currentLang = localStorage.getItem("lang") || "th";
+
+function log(msg){
+  const p = document.createElement("div");
+  p.textContent = new Date().toLocaleTimeString() + " → " + msg;
+  logBox.appendChild(p);
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+function updateRemoteButtons(){
+  $(".remote-btn").each(function(){
+    const cmd = $(this).data("cmd");
+    if(remoteLabels[currentLang] && remoteLabels[currentLang][cmd] !== undefined){
+      $(this).text(remoteLabels[currentLang][cmd]);
+    }
+  });
+}
+
+// --- MQTT handlers ---
+client.on("connect", () => {
+  statusEl.textContent = currentLang==="th"?"🟢 เชื่อมต่อสำเร็จ":"🟢 Connected";
+  statusEl.classList.replace("disconnected","connected");
+  client.subscribe([topicLearn, topicLearned, topicFanStatus, topicAirStatus, topicRelayStatus]);
+  log("✅ Subscribed to topics");
+  if(Object.keys(learnedButtons).length > 0){
+    client.publish(topicLearned, JSON.stringify(learnedButtons));
+    log("📤 Synced local learned buttons to MQTT");
+  }
+  client.publish(topicFanStatus, fanStatus);
+  client.publish(topicAirStatus, airStatus);
+  // publish initial relay states
+  client.publish(topicRelayStatus, JSON.stringify(relayStates));
+});
+
+client.on("close", () => {
+  statusEl.textContent = currentLang==="th"?"🔴 กำลังเชื่อมต่อ":"🔴 Connecting";
+  statusEl.classList.replace("connected","disconnected");
+});
+
+client.on("message", (topic, message) => {
+  const msg = message.toString();
+  if(topic === topicLearn){
+    log("📥 Received learn code: " + msg);
+    if(setupMode){
+      pendingCode = msg;
+      $(".remote-btn").addClass("highlight-select");
+    }
+  } else if(topic === topicLearned){
+    try{
+      const incoming = JSON.parse(msg);
+      learnedButtons = {...learnedButtons, ...incoming};
+      localStorage.setItem("learnedButtons", JSON.stringify(learnedButtons));
+      updateLearnedButtonsUI();
+      log("🔄 Synced learned buttons from other device");
+    }catch(e){ log("⚠️ Invalid learned payload"); }
+  } else if(topic === topicFanStatus){
+    fanStatus = msg;
+    localStorage.setItem("fanStatus", fanStatus);
+    updateStatusUI();
+  } else if(topic === topicAirStatus){
+    airStatus = msg;
+    localStorage.setItem("airStatus", airStatus);
+    updateStatusUI();
+  } else if(topic === topicRelayStatus){
+    try{
+      const incoming = JSON.parse(msg);
+      Object.keys(incoming).forEach(k=>{
+        if(k.startsWith("RELAY_")) relayStates[k] = incoming[k];
+      });
+      localStorage.setItem("relayStates", JSON.stringify(relayStates));
+      updateRelayUI();
+      log("🔄 Relay status synced from MQTT");
+    }catch(e){ log("⚠️ Invalid relay status payload"); }
+  }
+});
+
+// --- UI updates ---
+function updateLearnedButtonsUI(){
+  $(".remote-btn").each(function(){
+    const cmd = $(this).data("cmd");
+    if(learnedButtons[cmd]) $(this).addClass("learned"); else $(this).removeClass("learned");
+  });
+}
+
+function updateStatusUI(){
+  $("#fan-status").removeClass("status-on status-off").addClass(fanStatus==="ON"?"status-on":"status-off");
+  $("#air-status").removeClass("status-on status-off").addClass(airStatus==="ON"?"status-on":"status-off");
+  const anyOn = Object.values(relayStates).some(v=>v==="ON");
+  $("#relay-status").removeClass("status-on status-off").addClass(anyOn?"status-on":"status-off");
+}
+
+// --- Build Relay buttons (placed so other controls ไม่ถูกขยับ) ---
+function buildRelayButtons(){
+  const $g = $("#relayGrid");
+  $g.empty();
+  for(let i=1;i<=RELAY_COUNT;i++){
+    const id = "RELAY_"+i;
+    const $btn = $(`<button class="remote-btn" data-cmd="${id}">${i}</button>`);
+    $g.append($btn);
+  }
+  updateLearnedButtonsUI();
+  updateRelayUI();
+}
+
+function updateRelayUI(){
+  for(let i=1;i<=RELAY_COUNT;i++){
+    const id = "RELAY_"+i;
+    const $btn = $(`[data-cmd='${id}']`);
+    if(relayStates[id] === "ON"){
+      $btn.css("background", "linear-gradient(145deg,#2b9348,#1b6f3b)");
+    } else {
+      $btn.css("background", "linear-gradient(145deg,#555,#222)");
+    }
+  }
+  updateStatusUI();
+}
+
+// --- Settings menu handlers ---
+$("#gear-btn").click(()=>$("#settings-menu").slideToggle(150));
+$(document).click(function(event) { 
+  if(!$(event.target).closest('#settings-container').length) $("#settings-menu").slideUp(150);
+});
+$("#toggle-log-btn").click(()=>$("#logBox").toggle());
+
+// --- Setup / Save / Reset ---
+$("#setup-btn").click(()=>{ 
+  setupMode = true; 
+  log("⚙️ Setup Mode ON: รอรับรหัสจากอุปกรณ์..."); 
+  $(".remote-btn").removeClass("learned"); 
+  $(".remote-btn").addClass("highlight-select");
+});
+$("#save-btn").click(()=>{
+  localStorage.setItem("learnedButtons", JSON.stringify(learnedButtons));
+  localStorage.setItem("fanStatus", fanStatus);
+  localStorage.setItem("airStatus", airStatus);
+  localStorage.setItem("lang", currentLang);
+  localStorage.setItem("relayStates", JSON.stringify(relayStates));
+  log("💾 Saved learned buttons, statuses, language, and relay states");
+  setupMode = false;
+  pendingCode = null;
+  $(".remote-btn").removeClass("highlight-select");
+  updateLearnedButtonsUI();
+  updateRemoteButtons();
+  if(client.connected){
+    client.publish(topicLearned, JSON.stringify(learnedButtons));
+    client.publish(topicFanStatus, fanStatus);
+    client.publish(topicAirStatus, airStatus);
+    client.publish(topicRelayStatus, JSON.stringify(relayStates));
+  }
+});
+$("#reset-btn").click(()=>{
+  if(confirm("⚠️ คุณต้องการรีเซ็ตค่าที่จำทั้งหมดหรือไม่?")){
+    learnedButtons = {};
+    localStorage.removeItem("learnedButtons");
+    localStorage.removeItem("airTemp");
+    localStorage.removeItem("fanStatus");
+    localStorage.removeItem("airStatus");
+    localStorage.removeItem("relayStates");
+    airTemp = 24;
+    fanStatus = "OFF";
+    airStatus = "OFF";
+    for(let i=1;i<=RELAY_COUNT;i++) relayStates["RELAY_"+i] = "OFF";
+    $("#air-temp").text(airTemp+"°C");
+    $("#fan-temp").text(airTemp+"°C");
+    setupMode = false;
+    pendingCode = null;
+    $(".remote-btn").removeClass("learned highlight-select");
+    updateStatusUI();
+    updateRelayUI();
+    log("🧹 All learned buttons, settings and relay states have been reset!");
+    if(client.connected){
+      client.publish(topicLearned, JSON.stringify(learnedButtons));
+      client.publish(topicFanStatus, fanStatus);
+      client.publish(topicAirStatus, airStatus);
+      client.publish(topicRelayStatus, JSON.stringify(relayStates));
+    }
+  }
+});
+
+// --- Language switch ---
+$("#toggle-lang-btn").click(()=>{
+  currentLang = currentLang==="th"?"en":"th";
+  $("#toggle-lang-btn").text(currentLang==="th"?"TH":"EN");
+  updateRemoteButtons();
+  log(currentLang==="th"?"🌐 Language set to Thai":"🌐 Language set to English");
+});
+
+// --- Remote button click handling (รวม Relay) ---
+$(document).on("click", ".remote-btn", function(){
+  const cmd = $(this).data("cmd");
+
+  // Setup/Learn assign
+  if(setupMode && pendingCode){
+    learnedButtons[cmd] = pendingCode;
+    log(`✅ Learned code for ${cmd}: ${pendingCode}`);
+    pendingCode = null;
+    setupMode = false;
+    $(this).removeClass("highlight-select");
+    updateLearnedButtonsUI();
+    if(client.connected) client.publish(topicLearned, JSON.stringify({[cmd]: learnedButtons[cmd]}));
+    return;
+  }
+
+  // If learned code exists -> send it to topicSend
+  const codeToSend = learnedButtons[cmd];
+  if(codeToSend){
+    client.publish(topicSend, codeToSend);
+    log(`📤 Sent learned code for ${cmd}: ${codeToSend}`);
+  } else {
+    // Relay behavior: toggle and send simple text payload like RELAY1_ON
+    if(typeof cmd === "string" && cmd.startsWith("RELAY_")){
+      const idx = cmd.split("_")[1]; // "1","2",...
+      relayStates[cmd] = relayStates[cmd] === "ON" ? "OFF" : "ON";
+      const payload = `RELAY${idx}_${relayStates[cmd]}`; // e.g. RELAY1_ON
+      client.publish(topicRelayControl, payload);
+      client.publish(topicRelayStatus, JSON.stringify(relayStates));
+      localStorage.setItem("relayStates", JSON.stringify(relayStates));
+      updateRelayUI();
+      log(`📤 Sent relay payload: ${payload}`);
+    } else {
+      log(`❌ No code learned for ${cmd}`);
+    }
+  }
+
+  // existing FAN/AIR logic
+  if(cmd==="FAN_POWER") fanStatus = fanStatus==="ON"?"OFF":"ON";
+  if(cmd==="AIR_POWER") airStatus = airStatus==="ON"?"OFF":"ON";
+  updateStatusUI();
+  client.publish(topicFanStatus, fanStatus);
+  client.publish(topicAirStatus, airStatus);
+
+  if(cmd==="TEMP_UP" || cmd==="AIR_TEMP_UP"){
+    airTemp++;
+    $("#air-temp, #fan-temp").text(airTemp+"°C");
+    localStorage.setItem("airTemp", airTemp);
+  }
+  if(cmd==="TEMP_DOWN" || cmd==="AIR_TEMP_DOWN"){
+    airTemp--;
+    $("#air-temp, #fan-temp").text(airTemp+"°C");
+    localStorage.setItem("airTemp", airTemp);
+  }
+});
+
+// --- Relay additional controls ---
+$("#relay-all-on").click(()=>{
+  for(let i=1;i<=RELAY_COUNT;i++) relayStates["RELAY_"+i] = "ON";
+  // send textual commands per relay
+  for(let i=1;i<=RELAY_COUNT;i++){
+    client.publish(topicRelayControl, `RELAY${i}_ON`);
+  }
+  client.publish(topicRelayStatus, JSON.stringify(relayStates));
+  localStorage.setItem("relayStates", JSON.stringify(relayStates));
+  updateRelayUI();
+  log("📤 Sent ALL RELAY ON (text payloads)");
+});
+$("#relay-all-off").click(()=>{
+  for(let i=1;i<=RELAY_COUNT;i++) relayStates["RELAY_"+i] = "OFF";
+  for(let i=1;i<=RELAY_COUNT;i++){
+    client.publish(topicRelayControl, `RELAY${i}_OFF`);
+  }
+  client.publish(topicRelayStatus, JSON.stringify(relayStates));
+  localStorage.setItem("relayStates", JSON.stringify(relayStates));
+  updateRelayUI();
+  log("📤 Sent ALL RELAY OFF (text payloads)");
+});
+
+// Relay learn button: sets setupMode waiting for pendingCode from topicLearn
+$("#relay-learn").click(()=>{
+  setupMode = true;
+  pendingCode = null;
+  $(".remote-btn").addClass("highlight-select");
+  log("⚙️ Relay Learn Mode ON: กดปุ่ม Relay ที่ต้องการ แล้วส่งรหัสจากอุปกรณ์");
+});
+
+// --- Mode switching (ไม่ขยับปุ่มอื่น) ---
+$(".mode-btn").click(function(){
+  const target = $(this).data("target");
+  $(".mode-btn").removeClass("active");
+  $(this).addClass("active");
+  $(".remote-panel").removeClass("active");
+  $("#"+target).addClass("active");
+});
+
+// Init
+buildRelayButtons();
+updateLearnedButtonsUI();
+updateStatusUI();
+updateRemoteButtons();
+updateRelayUI();
+</script>
+</body>
+</html>
